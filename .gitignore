@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.egg-info/
+*.onnx
+*.mlmodel*
+*.ort
+*.npz
+*.log
+dist/
+build/
