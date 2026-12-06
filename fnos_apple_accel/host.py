@@ -139,8 +139,11 @@ def main():
     if args.compute_plan:
         ort.set_default_logger_severity(1)
 
-    with TemporaryDirectory(prefix="fnos-apple-host-") as temp:
-        models = {}
+    models = {}
+    with (
+        InferenceServer((str(args.bind), args.port), token, str(args.peer), models, args.compute_units) as server,
+        TemporaryDirectory(prefix="fnos-apple-host-") as temp,
+    ):
         for number, (filename, shape) in enumerate(args.model):
             origin = Path(filename)
             key = model_digest(origin)
@@ -150,12 +153,11 @@ def main():
                 specialize_input(origin, tuple(map(int, shape.split(","))), path)
             models[key] = create_session(path, args.compute_units, compute_plan=args.compute_plan)
             print(f"Loaded {origin.name} ({key[:12]})", file=sys.stderr, flush=True)
-        with InferenceServer((str(args.bind), args.port), token, str(args.peer), models, args.compute_units) as server:
-            print(f"Listening on {args.bind}:{server.server_port}", file=sys.stderr, flush=True)
-            try:
-                server.serve_forever()
-            except KeyboardInterrupt:
-                pass
+        print(f"Listening on {args.bind}:{server.server_port}", file=sys.stderr, flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
 
 
 if __name__ == "__main__":

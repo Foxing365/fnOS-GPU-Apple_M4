@@ -82,7 +82,18 @@ python -m unittest discover -s tests -v
 
 本次测试保留了原 socket 的访问权限，通过临时 bind mount 为测试机的 `face_det.bin` 加入 ONNX 适配层。适配层和 worker 共用 `--selection-file` 与 `FNOS_APPLE_SELECTION_FILE` 指定的状态文件。设置页显示「Apple M4」「调用成功」，刷新后保持选中。扫描一张 NASA 公开测试照片时，原版 `ai_manager` 启动人脸 worker，Mac 在预热后收到该照片的检测和特征提取请求，两者都成功返回。Mac 端的检测与特征提取耗时分别为 14.8 ms 和 9.5 ms，计时不含传输与人物聚合。Core ML 计算计划显示两者都包含 Apple M4 GPU 执行的算子。 [测试照片来源](https://scikit-image.org/docs/stable/api/skimage.data#skimage.data.astronaut)
 
-9 项自动化测试覆盖张量输入限制、模型允许列表、鉴权错误原样返回、分块传输后的签名验证、设备选择和撤销。试验接入依赖当次启动的临时 socket 转发和 bind mount。正式部署、断连恢复、重启与更新兼容仍需验证。
+9 项自动化测试覆盖张量输入限制、模型允许列表、鉴权错误原样返回、分块传输后的签名验证、设备选择和撤销。
+
+## 测试环境开机恢复
+
+`lab/boot/` 包含 Mac 和测试虚拟机使用的启动配置。
+
+- Mac 将项目安装到独立 Python 环境，将两个模型和测试令牌保存在自己的长期使用目录。用这个 Python 运行 `write-launch-agent.py <目录> --bind <Mac 私网地址> --peer <测试机地址>` 生成 LaunchAgent，再通过 `launchctl bootstrap "gui/$(id -u)" <plist>` 加载。推理服务随后随 macOS 用户登录启动。
+- 测试虚拟机将项目代码和 `lab/onnxruntime` 放在 `/root/fnos-apple-lab`。将原版 `face_det.bin` 保存在其中的 `worker/face_det.bin`，并将原版 worker 的 `lib` 目录链接至 `worker/lib`。将 `guest-boot.sh` 安装为 `boot-helper.sh`，将 `face-worker.sh` 安装为 `worker/bridge-launch.sh`。
+- 测试虚拟机的 `boot.env` 记录 `LAB_HOSTNAME`、`FNOS_APPLE_ENDPOINT`、`FNOS_APPLE_MODEL_KEYS`、`FNOS_APPLE_REJECTION_CODE` 和 `FNOS_APPLE_REJECTION_MESSAGE`。使用与 Mac 对应的两个模型哈希和单独生成的测试令牌。对实测飞牛版本，硬件拒绝码和消息分别是 `400` 和 `invalid hardware`。
+- 将 `fnos-apple-lab.service` 放入测试虚拟机的 `/etc/systemd/system/`，将 `ai-manager.conf` 放入该虚拟机的 `/etc/systemd/system/ai_manager.service.d/`，然后执行 `systemctl daemon-reload`。启动时先验证原版 worker 文件，再挂载适配层。兼容服务就绪后应用中心才开始启动。关闭兼容服务时恢复原 Unix socket 和原有访问权限。
+
+实测通过了一次完整的飞牛测试虚拟机重启。登录相册后，Apple M4 仍处于选中状态，关闭后重新选择也返回「调用成功」。重启后添加了一张不同尺寸的测试照片。人脸检测和特征提取均由 Mac 的 LaunchAgent 服务处理，预热后的 Mac 执行时间为 16.3 ms 和 7.2 ms，均返回 HTTP 200。Core ML 计算计划确认两个模型均使用了 Apple M4 GPU。
 
 ## 参考
 

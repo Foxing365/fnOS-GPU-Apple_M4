@@ -6,6 +6,7 @@ from http.server import BaseHTTPRequestHandler
 import json
 import os
 from pathlib import Path
+import signal
 import socket
 from socketserver import ThreadingUnixStreamServer
 import sys
@@ -97,6 +98,8 @@ class UnixHTTPConnection(HTTPConnection):
 
 
 class ManagerSocket(ThreadingUnixStreamServer):
+    daemon_threads = True
+
     def __init__(self, address, upstream, adapter=None):
         self.upstream = upstream
         self.adapter = adapter
@@ -239,12 +242,25 @@ def main():
 
     os.umask(0o077)
     with ManagerSocket(args.listen, args.upstream, adapter) as server:
+        inode = args.listen.stat()
+
+        def terminate(_signum, _frame):
+            raise KeyboardInterrupt()
+
+        previous_handler = signal.signal(signal.SIGTERM, terminate)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             pass
         finally:
-            args.listen.unlink(missing_ok=True)
+            signal.signal(signal.SIGTERM, previous_handler)
+            try:
+                current = args.listen.stat()
+            except FileNotFoundError:
+                pass
+            else:
+                if (current.st_dev, current.st_ino) == (inode.st_dev, inode.st_ino):
+                    args.listen.unlink()
 
 
 if __name__ == "__main__":
