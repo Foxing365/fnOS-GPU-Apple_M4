@@ -4,7 +4,8 @@ set -eu
 base=/root/fnos-apple-lab
 runtime=/run/fnos-apple-lab
 socket=/run/ai_manager_internal.sock
-upstream=/run/ai_manager_internal.stock.sock
+upstream=$runtime/stock.sock
+staged=$runtime/relay.sock
 worker=/usr/trim/lib/ai_manager/com.trim.face_det/cp311/face_det.bin
 launcher=$base/worker/bridge-launch.sh
 
@@ -38,13 +39,13 @@ case "${1:-}" in
         test -S "$socket"
         test ! -e "$upstream"
         getfacl -c -- "$socket" >"$runtime/socket.acl"
-        mv -T -- "$socket" "$upstream"
+        ln -T -- "$socket" "$upstream"
         ;;
     relay)
         detector=${FNOS_APPLE_MODEL_KEYS%%,*}
         recognizer=${FNOS_APPLE_MODEL_KEYS#*,}
         exec /usr/bin/python3 -m fnos_apple_accel.manager \
-            --listen "$socket" --upstream "$upstream" \
+            --listen "$staged" --upstream "$upstream" \
             --endpoint "$FNOS_APPLE_ENDPOINT" --token-file "$base/token" \
             --model-key "$detector" --model-key "$recognizer" \
             --selection-file "$base/selected" \
@@ -53,24 +54,25 @@ case "${1:-}" in
         ;;
     ready)
         for attempt in $(seq 1 24); do
-            test ! -S "$socket" || break
+            test ! -S "$staged" || break
             sleep 0.5
         done
-        test -S "$socket"
-        stat -c '%d:%i' -- "$socket" >"$runtime/relay.inode"
-        setfacl --set-file="$runtime/socket.acl" "$socket"
-        curl --silent --show-error --fail --max-time 3 --unix-socket "$socket" \
+        test -S "$staged"
+        setfacl --set-file="$runtime/socket.acl" "$staged"
+        curl --silent --show-error --fail --max-time 3 --unix-socket "$staged" \
             http://localhost/v1/setting/gpus |
-            /usr/bin/python3 -c 'import json, sys; sys.exit(json.load(sys.stdin).get("msg") != "invalid sign")'
+            /usr/bin/python3 -c 'import json, sys; data = json.load(sys.stdin); sys.exit(data.get("code") != 5000 or data.get("msg") != "invalid sign")'
+        stat -c '%d:%i' -- "$staged" >"$runtime/relay.inode"
+        test "$socket" -ef "$upstream"
+        mv -Tf -- "$staged" "$socket"
         ;;
     restore-socket)
-        if test -f "$runtime/socket.acl" && test -S "$upstream"; then
-            if test -S "$socket" && test -f "$runtime/relay.inode" &&
+        if test -S "$upstream" && test -f "$runtime/relay.inode"; then
+            if test -S "$socket" &&
                test "$(stat -c '%d:%i' -- "$socket")" = "$(cat "$runtime/relay.inode")"; then
-                unlink "$socket"
-            fi
-            if test ! -e "$socket"; then
-                mv -T -- "$upstream" "$socket"
+                mv -Tf -- "$upstream" "$socket"
+            elif test ! -e "$socket"; then
+                mv -Tn -- "$upstream" "$socket"
             fi
         fi
         ;;

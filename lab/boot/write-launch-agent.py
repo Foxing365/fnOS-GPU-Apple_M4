@@ -28,6 +28,7 @@ def main():
             sys.executable, "-m", "fnos_apple_accel.host",
             "--bind", args.bind, "--peer", args.peer, "--port", str(args.port),
             "--token-file", str(state / "token"), "--compute-plan",
+            "--scratch-directory", str(state / "scratch"),
             "--model", str(state / "det.onnx"), "1,3,640,640",
             "--model", str(state / "rec.onnx"), "1,3,112,112",
         ],

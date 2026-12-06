@@ -63,7 +63,12 @@ class HardwareAdapter:
                     device = self.available_device()
                     if device is not None:
                         return {**response, "data": {**data, "list": [*(data["list"] or []), device]}}
-                if path == DETAIL and "gpuId" in data and self.selection_file.is_file():
+                if (
+                    path == DETAIL
+                    and "gpuId" in data
+                    and self.selection_file.is_file()
+                    and self.available_device() is not None
+                ):
                     return {**response, "data": {**data, "gpuId": APPLE_ID}}
             if method not in {"POST", "PUT", "PATCH"} or path not in {SET_GPU, VALIDATE_GPU}:
                 return response

@@ -3,8 +3,12 @@ from hmac import compare_digest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from ipaddress import IPv4Address
 import json
+import os
 from pathlib import Path
 import platform
+import shutil
+import signal
+import stat
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -30,6 +34,9 @@ class InferenceServer(HTTPServer):
         connection, address = super().get_request()
         connection.settimeout(15)
         return connection, address
+
+    def verify_request(self, request, client_address):
+        return client_address[0] == self.peer
 
 
 class InferenceHandler(BaseHTTPRequestHandler):
@@ -117,6 +124,26 @@ def apple_device_name():
     ).strip()
 
 
+def prepare_scratch(root: Path, address: IPv4Address, port: int) -> Path:
+    scratch = root / f"{address}-{port}"
+    scratch.mkdir(mode=0o700, parents=True, exist_ok=True)
+    metadata = scratch.lstat()
+    if (
+        not stat.S_ISDIR(metadata.st_mode)
+        or metadata.st_uid != os.getuid()
+        or metadata.st_mode & 0o077
+    ):
+        raise ValueError("The inference scratch directory must be private and owned by this user.")
+    for entry in scratch.glob("session-*"):
+        if stat.S_ISDIR(entry.lstat().st_mode):
+            shutil.rmtree(entry)
+    return scratch
+
+
+def terminate(_signum, _frame):
+    raise KeyboardInterrupt()
+
+
 def main():
     parser = argparse.ArgumentParser(description="Serve allowlisted ONNX models with macOS Core ML.")
     parser.add_argument("--model", action="append", nargs=2, required=True, metavar=("ONNX", "SHAPE"),
@@ -127,6 +154,7 @@ def main():
     parser.add_argument("--port", type=int, default=7329)
     parser.add_argument("--compute-units", choices=COMPUTE_UNITS, default="CPUAndGPU")
     parser.add_argument("--compute-plan", action="store_true")
+    parser.add_argument("--scratch-directory", type=Path)
     args = parser.parse_args()
     if not args.bind.is_loopback and (
         not args.bind.is_private or args.bind.is_unspecified or not args.peer.is_private
@@ -140,24 +168,30 @@ def main():
         ort.set_default_logger_severity(1)
 
     models = {}
-    with (
-        InferenceServer((str(args.bind), args.port), token, str(args.peer), models, args.compute_units) as server,
-        TemporaryDirectory(prefix="fnos-apple-host-") as temp,
-    ):
-        for number, (filename, shape) in enumerate(args.model):
-            origin = Path(filename)
-            key = model_digest(origin)
-            path = origin
-            if shape != "-":
-                path = Path(temp) / f"model-{number}.onnx"
-                specialize_input(origin, tuple(map(int, shape.split(","))), path)
-            models[key] = create_session(path, args.compute_units, compute_plan=args.compute_plan)
-            print(f"Loaded {origin.name} ({key[:12]})", file=sys.stderr, flush=True)
-        print(f"Listening on {args.bind}:{server.server_port}", file=sys.stderr, flush=True)
-        try:
-            server.serve_forever()
-        except KeyboardInterrupt:
-            pass
+    previous_handler = signal.signal(signal.SIGTERM, terminate)
+    try:
+        with InferenceServer((str(args.bind), args.port), token, str(args.peer), models, args.compute_units) as server:
+            scratch = (
+                prepare_scratch(args.scratch_directory, args.bind, server.server_port)
+                if args.scratch_directory is not None
+                else None
+            )
+            with TemporaryDirectory(prefix="session-", dir=scratch) as temp:
+                for number, (filename, shape) in enumerate(args.model):
+                    origin = Path(filename)
+                    key = model_digest(origin)
+                    path = origin
+                    if shape != "-":
+                        path = Path(temp) / f"model-{number}.onnx"
+                        specialize_input(origin, tuple(map(int, shape.split(","))), path)
+                    models[key] = create_session(path, args.compute_units, compute_plan=args.compute_plan)
+                    print(f"Loaded {origin.name} ({key[:12]})", file=sys.stderr, flush=True)
+                print(f"Listening on {args.bind}:{server.server_port}", file=sys.stderr, flush=True)
+                server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        signal.signal(signal.SIGTERM, previous_handler)
 
 
 if __name__ == "__main__":

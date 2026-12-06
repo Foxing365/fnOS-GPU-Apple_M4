@@ -1,4 +1,5 @@
 from hashlib import sha256
+from ipaddress import IPv4Address
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -10,7 +11,7 @@ from urllib.error import HTTPError
 import numpy as np
 
 from fnos_apple_accel.guest import RemoteInference, install_session_bridge
-from fnos_apple_accel.host import InferenceServer
+from fnos_apple_accel.host import InferenceServer, prepare_scratch
 from fnos_apple_accel.wire import HEADER_LENGTH, decode, encode
 
 
@@ -24,6 +25,23 @@ class TestWire(TestCase):
         header = json.dumps([["x", "<f4", [16_000_000, 16_000_000]]]).encode()
         with self.assertRaisesRegex(ValueError, "truncated"):
             decode(HEADER_LENGTH.pack(len(header)) + header + b"\x00")
+
+    def test_only_previous_runtime_directories_are_cleaned(self):
+        with TemporaryDirectory() as temp:
+            private = Path(temp)
+            address = IPv4Address("127.0.0.1")
+            scratch = prepare_scratch(private, address, 17329)
+            stale = scratch / "session-old"
+            stale.mkdir()
+            (stale / "model.onnx").touch()
+            other = private / "other"
+            other.mkdir()
+            symlink = scratch / "session-link"
+            symlink.symlink_to(other)
+            prepare_scratch(private, address, 17329)
+            self.assertFalse(stale.exists())
+            self.assertTrue(other.is_dir())
+            self.assertTrue(symlink.is_symlink())
 
 
 class TestBridge(TestCase):

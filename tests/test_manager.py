@@ -137,6 +137,12 @@ class TestManagerAdapter(TestCase):
         self.assertFalse(self.state.exists())
         self.assertEqual(self.request("POST", SET_GPU, {"gpuId": APPLE_ID})["code"], 0)
         self.assertEqual(self.request("GET", DETAIL)["data"]["gpuId"], APPLE_ID)
+        self.remote.ready = False
+        self.assertEqual(self.request("GET", DETAIL)["data"]["gpuId"], "")
+        self.assertEqual(self.request("GET", GPUS)["data"]["list"], [])
+        self.assertTrue(self.state.is_file())
+        self.remote.ready = True
+        self.assertEqual(self.request("GET", DETAIL)["data"]["gpuId"], APPLE_ID)
         self.assertEqual(self.request("POST", SET_GPU, {"gpuId": ""})["code"], 0)
         self.assertFalse(self.state.exists())
 
