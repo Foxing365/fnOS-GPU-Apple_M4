@@ -9,8 +9,6 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
-import numpy as np
-
 from .wire import CONTENT_TYPE, MAX_BYTES, decode, encode
 
 
@@ -36,12 +34,12 @@ class RemoteInference:
         self.authorization = f"Bearer {token}"
         self.opener = build_opener(ProxyHandler({}), NoRedirect())
 
-    def request(self, path, body=None, content_type=None):
+    def request(self, path, body=None, content_type=None, *, timeout=15):
         headers = {"Authorization": self.authorization}
         if body is not None:
             headers["Content-Type"] = CONTENT_TYPE
         request = Request(self.endpoint + path, data=body, headers=headers)
-        with self.opener.open(request, timeout=15) as response:
+        with self.opener.open(request, timeout=timeout) as response:
             if response.headers.get("Content-Type") != content_type:
                 raise ValueError("Unexpected inference response content type.")
             payload = response.read(MAX_BYTES + 1)
@@ -50,7 +48,7 @@ class RemoteInference:
         return payload
 
     def health(self):
-        return json.loads(self.request("/v1/health", content_type="application/json"))
+        return json.loads(self.request("/v1/health", content_type="application/json", timeout=2))
 
     def model(self, model_key):
         return json.loads(self.request("/v1/model/" + model_key, content_type="application/json"))
@@ -150,6 +148,8 @@ def main():
     remote = RemoteInference(args.endpoint, args.token_file.read_text().strip())
     print(json.dumps(remote.health()))
     if args.model_key:
+        import numpy as np
+
         tensor = np.random.default_rng(0).normal(0, 0.5, args.shape).astype(np.float32)
         outputs = remote.run(args.model_key, {args.input_name: tensor})
         print(json.dumps({name: list(array.shape) for name, array in outputs.items()}))

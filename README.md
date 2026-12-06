@@ -1,6 +1,6 @@
 # fnOS Photos Apple Acceleration
 
-目标是在飞牛相册现有的 AI 设置中选择 Apple Silicon 加速设备，并让飞牛自己的模型和人物索引流程使用它。项目处于实验阶段。已验证原版 ARM64 飞牛人脸 worker 可以向 Mac 发出推理请求，飞牛原生设备列表仍未接通。
+在飞牛相册原有的 AI 设置中选择 Apple Silicon 加速设备，让飞牛自己的模型和人物索引流程调用 Mac。实验版已在独立虚拟机上的 fnOS 1.2.1011 和相册 0.9.14 通过原生界面验证。测试范围为人脸检测和特征提取。视频转码和智能分类使用各自的处理链路。
 
 ## M4 实测
 
@@ -71,16 +71,18 @@ sh lab/run-face-worker.sh /path/to/test-image.jpg
 
 ## 原生相册接入
 
-原生相册通过 `/p/api/v1/ai-base/` 下的 `gpus`、`setting`、`gpu` 和 `validate-gpu` 读取设备、显示所选设备并提交切换。相册后端向 `ai_manager_internal.sock` 转发带签名的请求。ARM 飞牛 0.9.14 相册前端读取 `data.list` 中的 `id` 和 `name`，并通过 `gpuId` 提交选择。全新飞牛 1.2.1011 虚拟机用于进一步验证真实界面。
+原生相册通过 `/p/api/v1/ai-base/` 下的 `gpus`、`setting`、`gpu` 和 `validate-gpu` 读取设备、显示所选设备并提交切换。相册后端向 `ai_manager_internal.sock` 转发带签名的请求。ARM 飞牛 0.9.14 相册前端读取 `data.list` 中的 `id` 和 `name`，并通过 `gpuId` 提交选择。
 
-实验版 `fnos-apple-manager` 在 Unix socket 边界保留原始请求、签名与转发目标。观察模式只记录四个硬件路由的返回码，不记录请求内容或鉴权信息。适配模式在 Mac 返回真实 Apple Silicon 型号且对应模型已加载时增加设备选项。收到通过原有鉴权后的指定硬件拒绝码，才记录 Apple 选择。选中时，worker 的 ONNX 导入适配层把已允许的人脸模型请求送给 Mac。取消选择后，同一 worker 回到本地会话。
+实验版 `fnos-apple-manager` 在 Unix socket 边界保留请求正文、签名和原有鉴权。观察模式只记录设置和安装接口的返回码。发现模式在 Mac 返回真实 Apple Silicon 型号且对应模型已加载时增加设备选项。实测飞牛 1.2.1011 对带签名的 Apple 设备选择返回 `400 / invalid hardware`，未签名请求返回 `5000 / invalid sign`。配置匹配实测的拒绝码和消息后，适配层才记录 Apple 选择。选中时，worker 的 ONNX 导入适配层把已允许的人脸模型请求送给 Mac。取消选择后，同一 worker 回到本地会话。
 
 ```sh
 fnos-apple-manager --listen /path/to/lab-observer.sock --upstream /path/to/lab-ai-manager.sock
 python -m unittest discover -s tests -v
 ```
 
-测试套件包含带签名的 `ai_manager` 接口模拟。它覆盖禁止无签名请求添加或选择设备、Mac 不可用时保留原状态、选择后改变 worker 的执行路径，以及取消后恢复 CPU。另用相同的设置流程驱动 Mac 上真实的飞牛检测和特征模型，两者的 Core ML 计算计划均报告 Apple M4 GPU。模拟接口中的硬件拒绝码仅用于测试。实机需要先观察当前版本对通过鉴权的 Apple 选择返回什么，再验证原生设置、断连提示和相册完整任务。当前仓库没有替换飞牛系统文件的安装脚本。
+本次测试保留了原 socket 的访问权限，通过临时 bind mount 为测试机的 `face_det.bin` 加入 ONNX 适配层。适配层和 worker 共用 `--selection-file` 与 `FNOS_APPLE_SELECTION_FILE` 指定的状态文件。设置页显示「Apple M4」「调用成功」，刷新后保持选中。扫描一张 NASA 公开测试照片时，原版 `ai_manager` 启动人脸 worker，Mac 在预热后收到该照片的检测和特征提取请求，两者都成功返回。Mac 端的检测与特征提取耗时分别为 14.8 ms 和 9.5 ms，计时不含传输与人物聚合。Core ML 计算计划显示两者都包含 Apple M4 GPU 执行的算子。 [测试照片来源](https://scikit-image.org/docs/stable/api/skimage.data#skimage.data.astronaut)
+
+9 项自动化测试覆盖张量输入限制、模型允许列表、鉴权错误原样返回、分块传输后的签名验证、设备选择和撤销。试验接入依赖当次启动的临时 socket 转发和 bind mount。正式部署、断连恢复、重启与更新兼容仍需验证。
 
 ## 参考
 

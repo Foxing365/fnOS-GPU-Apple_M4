@@ -11,8 +11,6 @@ from socketserver import ThreadingUnixStreamServer
 import sys
 from threading import Lock
 
-from .guest import RemoteInference
-
 APPLE_ID = "apple-coreml"
 GPUS = "/v1/setting/gpus"
 DETAIL = "/v1/setting/detail"
@@ -27,11 +25,12 @@ HOP_HEADERS = {
 
 
 class HardwareAdapter:
-    def __init__(self, remote, keys, selection_file, unsupported_code):
+    def __init__(self, remote, keys, selection_file, unsupported_code, unsupported_message):
         self.remote = remote
         self.keys = keys
         self.selection_file = selection_file
         self.unsupported_code = unsupported_code
+        self.unsupported_message = unsupported_message
         self.lock = Lock()
 
     def available_device(self):
@@ -65,13 +64,18 @@ class HardwareAdapter:
                         return {**response, "data": {**data, "list": [*(data["list"] or []), device]}}
                 if path == DETAIL and "gpuId" in data and self.selection_file.is_file():
                     return {**response, "data": {**data, "gpuId": APPLE_ID}}
-            if method != "POST" or path not in {SET_GPU, VALIDATE_GPU}:
+            if method not in {"POST", "PUT", "PATCH"} or path not in {SET_GPU, VALIDATE_GPU}:
                 return response
             gpu_id = request.get("gpuId")
             if gpu_id == APPLE_ID:
                 # Only the device rejection observed after the stock signature and
                 # authorization checks is eligible. Other failures pass through.
-                if code != self.unsupported_code or self.available_device() is None:
+                if (
+                    self.unsupported_code is None
+                    or code != self.unsupported_code
+                    or response.get("msg") != self.unsupported_message
+                    or self.available_device() is None
+                ):
                     return response
                 if path == SET_GPU:
                     self.selection_file.touch(mode=0o600, exist_ok=True)
@@ -100,6 +104,8 @@ class ManagerSocket(ThreadingUnixStreamServer):
 
 
 class ManagerHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
     def setup(self):
         self.request.settimeout(10)
         super().setup()
@@ -110,21 +116,15 @@ class ManagerHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         self.relay()
 
-    def relay(self):
-        if self.headers.get("Transfer-Encoding"):
-            self.send_error(501, "Chunked requests are not supported by the lab relay")
-            return
-        try:
-            length = int(self.headers.get("Content-Length", "0"))
-            if not 0 <= length <= MAX_BODY:
-                raise ValueError()
-        except ValueError:
-            self.send_error(400, "Invalid request size")
-            return
+    do_PUT = do_POST
+    do_PATCH = do_POST
+    do_DELETE = do_POST
 
-        body = self.rfile.read(length) if length else None
-        if length and len(body) != length:
-            self.send_error(400, "Incomplete request")
+    def relay(self):
+        try:
+            body = self.read_body()
+        except (ValueError, OSError):
+            self.send_error(400, "Invalid request body")
             return
         headers = {key: value for key, value in self.headers.items() if key.lower() not in HOP_HEADERS}
         upstream = UnixHTTPConnection(self.server.upstream)
@@ -141,15 +141,52 @@ class ManagerHandler(BaseHTTPRequestHandler):
             self.send_error(502, "Upstream response too large")
             return
 
-        if response.status == 200 and self.path in GPU_ROUTES:
-            payload = self.on_hardware_response(body, payload)
+        if self.path.startswith(("/v1/setting/", "/v1/install/")):
+            if response.status == 200:
+                payload = self.on_hardware_response(body, payload)
+            else:
+                print(self.command, self.path.split("?")[0], f"upstream_http={response.status}", file=sys.stderr)
         self.send_response_only(response.status, response.reason)
         for key, value in response.getheaders():
             if key.lower() not in HOP_HEADERS:
                 self.send_header(key, value)
         self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Connection", "close")
+        self.close_connection = True
         self.end_headers()
         self.wfile.write(payload)
+
+    def read_body(self):
+        encoding = self.headers.get("Transfer-Encoding", "").lower()
+        lengths = self.headers.get_all("Content-Length", [])
+        if not encoding:
+            if len(lengths) > 1:
+                raise ValueError("Duplicate Content-Length.")
+            length = int(lengths[0]) if lengths else 0
+            if not 0 <= length <= MAX_BODY:
+                raise ValueError("Invalid Content-Length.")
+            body = self.rfile.read(length) if length else None
+            if length and len(body) != length:
+                raise ValueError("Truncated body.")
+            return body
+        if encoding != "chunked" or lengths:
+            raise ValueError("Unsupported transfer encoding.")
+        payload = bytearray()
+        while True:
+            line = self.rfile.readline(256)
+            if not line.endswith(b"\r\n"):
+                raise ValueError("Invalid chunk header.")
+            size = int(line.split(b";", 1)[0], 16)
+            if not 0 <= size <= MAX_BODY - len(payload):
+                raise ValueError("Chunked request too large.")
+            if size == 0:
+                if self.rfile.readline(256) != b"\r\n":
+                    raise ValueError("Chunked trailers are unsupported.")
+                return bytes(payload)
+            chunk = self.rfile.read(size)
+            if len(chunk) != size or self.rfile.read(2) != b"\r\n":
+                raise ValueError("Truncated chunk.")
+            payload.extend(chunk)
 
     def on_hardware_response(self, body, payload):
         try:
@@ -160,10 +197,10 @@ class ManagerHandler(BaseHTTPRequestHandler):
         if not isinstance(data, dict) or not isinstance(request, dict):
             return payload
         print(
-            self.command, self.path, f"upstream_code={data.get('code')}",
+            self.command, self.path.split("?")[0], f"upstream_code={data.get('code')}",
             file=sys.stderr, flush=True,
         )
-        if self.server.adapter is None:
+        if self.server.adapter is None or self.path not in GPU_ROUTES:
             return payload
         updated = self.server.adapter.apply(self.command, self.path, request, data)
         return payload if updated is data else json.dumps(updated, ensure_ascii=False).encode()
@@ -182,15 +219,23 @@ def main():
     parser.add_argument("--model-key", action="append")
     parser.add_argument("--selection-file", type=Path)
     parser.add_argument("--verified-unsupported-code", type=int)
+    parser.add_argument("--verified-unsupported-message")
     args = parser.parse_args()
     adapter = None
     if args.endpoint:
-        if not all([args.token_file, args.model_key, args.selection_file, args.verified_unsupported_code]):
-            parser.error("Adapter mode requires model keys, a token, selection path and verified rejection code.")
-        if not 20800 <= args.verified_unsupported_code <= 20899:
-            parser.error("Expected a verified device rejection from the ai_manager hardware error range.")
+        from .guest import RemoteInference
+
+        if not all([args.token_file, args.model_key, args.selection_file]):
+            parser.error("Device discovery requires model keys, a token, and a selection path.")
+        if (args.verified_unsupported_code is None) != (args.verified_unsupported_message is None):
+            parser.error("A verified device rejection needs both the code and message.")
+        if args.verified_unsupported_code in {0, 5000} or args.verified_unsupported_message == "invalid sign":
+            parser.error("Success and signature errors cannot be treated as unsupported hardware.")
         remote = RemoteInference(args.endpoint, args.token_file.read_text().strip())
-        adapter = HardwareAdapter(remote, set(args.model_key), args.selection_file, args.verified_unsupported_code)
+        adapter = HardwareAdapter(
+            remote, set(args.model_key), args.selection_file,
+            args.verified_unsupported_code, args.verified_unsupported_message,
+        )
 
     os.umask(0o077)
     with ManagerSocket(args.listen, args.upstream, adapter) as server:

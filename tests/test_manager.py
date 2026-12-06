@@ -19,6 +19,7 @@ from fnos_apple_accel.manager import (
 KEY = sha256(b"fixture model").hexdigest()
 UNSUPPORTED = 20818
 SIGNING_KEY = b"fixture signature secret"
+UNSUPPORTED_MESSAGE = "hardware is unavailable"
 
 
 def signature(method, path, payload):
@@ -37,7 +38,7 @@ class SignedManagerFixture(BaseHTTPRequestHandler):
         elif self.path == DETAIL:
             body["data"] = {"gpuId": ""}
         elif self.path in {SET_GPU, VALIDATE_GPU} and json.loads(payload)["gpuId"]:
-            body.update(code=UNSUPPORTED, msg="hardware is unavailable")
+            body.update(code=UNSUPPORTED, msg=UNSUPPORTED_MESSAGE)
         result = json.dumps(body).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -47,6 +48,7 @@ class SignedManagerFixture(BaseHTTPRequestHandler):
 
     do_GET = reply
     do_POST = reply
+    do_PUT = reply
 
     def log_message(self, _format, *_args):
         return
@@ -79,7 +81,8 @@ class TestManagerAdapter(TestCase):
         self.state = root / "selected"
         self.remote = CoreMLFixture()
         fixture = UnixStreamServer(str(self.upstream_path), SignedManagerFixture)
-        adapter = HardwareAdapter(self.remote, {KEY}, self.state, UNSUPPORTED)
+        adapter = HardwareAdapter(self.remote, {KEY}, self.state, UNSUPPORTED, UNSUPPORTED_MESSAGE)
+        self.adapter = adapter
         relay = ManagerSocket(self.relay_path, self.upstream_path, adapter)
         for server in (fixture, relay):
             thread = Thread(target=server.serve_forever, daemon=True)
@@ -104,6 +107,25 @@ class TestManagerAdapter(TestCase):
         self.assertEqual(self.request("GET", GPUS, signed=False)["code"], 5000)
         self.assertEqual(self.request("POST", SET_GPU, {"gpuId": APPLE_ID}, signed=False)["code"], 5000)
         self.assertFalse(self.state.exists())
+
+    def test_matching_code_with_an_unverified_message_does_not_select(self):
+        self.adapter.unsupported_message = "Different error"
+        self.assertEqual(self.request("POST", SET_GPU, {"gpuId": APPLE_ID})["code"], UNSUPPORTED)
+        self.assertFalse(self.state.exists())
+
+    def test_mutation_body_keeps_its_signature_when_forwarded_from_chunks(self):
+        raw = b'{"gpuId":"apple-coreml"}'
+        headers = {
+            "Transfer-Encoding": "chunked",
+            "X-Fixture-Signature": signature("PUT", SET_GPU, raw),
+        }
+        conn = UnixHTTPConnection(self.relay_path)
+        try:
+            conn.request("PUT", SET_GPU, body=[raw[:10], raw[10:]], headers=headers, encode_chunked=True)
+            self.assertEqual(json.loads(conn.getresponse().read())["code"], 0)
+        finally:
+            conn.close()
+        self.assertTrue(self.state.is_file())
 
     def test_device_requires_host_and_models_and_can_be_deselected(self):
         self.remote.ready = False

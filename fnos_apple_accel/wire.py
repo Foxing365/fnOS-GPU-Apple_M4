@@ -1,22 +1,26 @@
 """A bounded tensor message with a JSON header and raw little-endian arrays."""
 
+from __future__ import annotations
+
 import json
 from math import prod
 import struct
+from typing import TYPE_CHECKING
 
-import numpy as np
+if TYPE_CHECKING:
+    import numpy as np
 
 CONTENT_TYPE = "application/vnd.fnos-apple-accel.tensor-v1"
 MAX_BYTES = 16 * 1024 * 1024
 MAX_HEADER = 8 * 1024
 MAX_TENSORS = 32
-DTYPES = {
-    value.str: value for value in map(np.dtype, ("<f4", "<f2", "<i8", "<i4", "|u1", "|b1"))
-}
+DTYPES = {"<f4", "<f2", "<i8", "<i4", "|u1", "|b1"}
 HEADER_LENGTH = struct.Struct("!I")
 
 
 def encode(tensors: dict[str, np.ndarray]) -> bytes:
+    import numpy as np
+
     if not 0 < len(tensors) <= MAX_TENSORS:
         raise ValueError("Invalid tensor count.")
     header = []
@@ -38,6 +42,8 @@ def encode(tensors: dict[str, np.ndarray]) -> bytes:
 
 
 def decode(message: bytes) -> dict[str, np.ndarray]:
+    import numpy as np
+
     if not HEADER_LENGTH.size <= len(message) <= MAX_BYTES:
         raise ValueError("Invalid tensor message size.")
     header_size = HEADER_LENGTH.unpack_from(message)[0]
@@ -61,10 +67,11 @@ def decode(message: bytes) -> dict[str, np.ndarray]:
         ):
             raise ValueError("Invalid tensor shape.")
         count = prod(shape)
-        end = offset + count * DTYPES[dtype].itemsize
+        tensor_type = np.dtype(dtype)
+        end = offset + count * tensor_type.itemsize
         if end > len(message):
             raise ValueError("Tensor payload is truncated.")
-        result[name] = np.frombuffer(message, dtype=DTYPES[dtype], count=count, offset=offset).reshape(shape)
+        result[name] = np.frombuffer(message, dtype=tensor_type, count=count, offset=offset).reshape(shape)
         offset = end
     if offset != len(message):
         raise ValueError("Unexpected trailing tensor data.")
