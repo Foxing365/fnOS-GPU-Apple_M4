@@ -71,9 +71,16 @@ sh lab/run-face-worker.sh /path/to/test-image.jpg
 
 ## 原生相册接入
 
-当前观察到相册的 `ai_manager` 单独负责硬件枚举、就绪检查和任务启动。ARM 飞牛的模型 worker 则通过本地 Unix socket 接收任务。单独跑通模型服务或替换 worker 的推理调用，都不足以让苹果设备出现在相册设置中。当前公开资料中未发现可新增 Apple/Core ML 设备和推理后端的插件接口。
+原生相册通过 `/p/api/v1/ai-base/` 下的 `gpus`、`setting`、`gpu` 和 `validate-gpu` 读取设备、显示所选设备并提交切换。相册后端向 `ai_manager_internal.sock` 转发带签名的请求。ARM 飞牛 0.9.14 相册前端读取 `data.list` 中的 `id` 和 `name`，并通过 `gpuId` 提交选择。全新飞牛 1.2.1011 虚拟机用于进一步验证真实界面。
 
-下一阶段需要在隔离环境接通飞牛设备枚举与调度，验证相册能显示实际设备、切换设备后调用 Mac，并在断连后显示明确的状态。还要用飞牛发起的人脸任务核对检测、特征匹配和最终人物聚合，再考虑部署到长期运行的相册。
+实验版 `fnos-apple-manager` 在 Unix socket 边界保留原始请求、签名与转发目标。观察模式只记录四个硬件路由的返回码，不记录请求内容或鉴权信息。适配模式在 Mac 返回真实 Apple Silicon 型号且对应模型已加载时增加设备选项。收到通过原有鉴权后的指定硬件拒绝码，才记录 Apple 选择。选中时，worker 的 ONNX 导入适配层把已允许的人脸模型请求送给 Mac。取消选择后，同一 worker 回到本地会话。
+
+```sh
+fnos-apple-manager --listen /path/to/lab-observer.sock --upstream /path/to/lab-ai-manager.sock
+python -m unittest discover -s tests -v
+```
+
+测试套件包含带签名的 `ai_manager` 接口模拟。它覆盖禁止无签名请求添加或选择设备、Mac 不可用时保留原状态、选择后改变 worker 的执行路径，以及取消后恢复 CPU。另用相同的设置流程驱动 Mac 上真实的飞牛检测和特征模型，两者的 Core ML 计算计划均报告 Apple M4 GPU。模拟接口中的硬件拒绝码仅用于测试。实机需要先观察当前版本对通过鉴权的 Apple 选择返回什么，再验证原生设置、断连提示和相册完整任务。当前仓库没有替换飞牛系统文件的安装脚本。
 
 ## 参考
 

@@ -4,6 +4,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from ipaddress import IPv4Address
 import json
 from pathlib import Path
+import platform
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from time import perf_counter
@@ -21,6 +23,7 @@ class InferenceServer(HTTPServer):
         self.peer = peer
         self.models = models
         self.compute_units = compute_units
+        self.device_name = apple_device_name()
         super().__init__(bind, InferenceHandler)
 
     def get_request(self):
@@ -51,7 +54,11 @@ class InferenceHandler(BaseHTTPRequestHandler):
         model_prefix = "/v1/model/"
         key = self.path.removeprefix(model_prefix)
         if self.path == "/v1/health":
-            response = {"compute_units": self.server.compute_units, "models": list(self.server.models)}
+            response = {
+                "device": self.server.device_name,
+                "compute_units": self.server.compute_units,
+                "models": list(self.server.models),
+            }
         elif self.path.startswith(model_prefix) and key in self.server.models:
             session = self.server.models[key]
             response = {"providers": session.get_providers()}
@@ -100,6 +107,14 @@ class InferenceHandler(BaseHTTPRequestHandler):
 
     def log_request(self, code="-", size="-"):
         self.log_message("%s %s", self.command, code)
+
+
+def apple_device_name():
+    if platform.system() != "Darwin" or platform.machine() != "arm64":
+        return None
+    return subprocess.check_output(
+        ["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"], text=True
+    ).strip()
 
 
 def main():

@@ -3,6 +3,7 @@ from hashlib import file_digest, sha256
 import json
 from os import PathLike
 from pathlib import Path
+from threading import Lock
 from types import SimpleNamespace
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
@@ -59,7 +60,9 @@ class RemoteInference:
         return decode(payload)
 
 
-def install_session_bridge(onnxruntime, remote: RemoteInference, model_keys: set[str]) -> None:
+def install_session_bridge(
+    onnxruntime, remote: RemoteInference, model_keys: set[str], selection_file: Path | None = None
+) -> None:
     """Adapt selected ONNX sessions inside a single laboratory worker process."""
     original = onnxruntime.InferenceSession
 
@@ -71,39 +74,63 @@ def install_session_bridge(onnxruntime, remote: RemoteInference, model_keys: set
             else:
                 key = sha256(path_or_bytes).hexdigest()
             self.remote_key = key if key in model_keys else None
-            if self.remote_key is None:
-                super().__init__(path_or_bytes, *args, **kwargs)
+            self.remote_model = None
+            self.local_session_args = (path_or_bytes, args, kwargs)
+            self.initialization_lock = Lock()
+            if self._use_remote():
+                self._metadata()
             else:
-                self.remote_model = remote.model(key)
+                self._ensure_local()
+
+        def _use_remote(self):
+            return self.remote_key is not None and (selection_file is None or selection_file.is_file())
+
+        def _ensure_local(self):
+            with self.initialization_lock:
+                if self.local_session_args is not None:
+                    path_or_bytes, args, kwargs = self.local_session_args
+                    super().__init__(path_or_bytes, *args, **kwargs)
+                    self.local_session_args = None
+
+        def _metadata(self):
+            with self.initialization_lock:
+                if self.remote_model is None:
+                    self.remote_model = remote.model(self.remote_key)
+                return self.remote_model
 
         def get_inputs(self):
-            if self.remote_key is None:
-                return super().get_inputs()
-            return [SimpleNamespace(**value) for value in self.remote_model["inputs"]]
+            if self._use_remote():
+                return [SimpleNamespace(**value) for value in self._metadata()["inputs"]]
+            self._ensure_local()
+            return super().get_inputs()
 
         def get_outputs(self):
-            if self.remote_key is None:
-                return super().get_outputs()
-            return [SimpleNamespace(**value) for value in self.remote_model["outputs"]]
+            if self._use_remote():
+                return [SimpleNamespace(**value) for value in self._metadata()["outputs"]]
+            self._ensure_local()
+            return super().get_outputs()
 
         def get_providers(self):
-            if self.remote_key is None:
-                return super().get_providers()
-            return self.remote_model["providers"].copy()
+            if self._use_remote():
+                return self._metadata()["providers"].copy()
+            self._ensure_local()
+            return super().get_providers()
 
         def set_providers(self, providers=None, provider_options=None):
-            if self.remote_key is None:
+            if not self._use_remote():
+                self._ensure_local()
                 return super().set_providers(providers, provider_options)
             if provider_options:
                 raise ValueError("Configure remote provider options on the Mac.")
 
         def run(self, output_names, input_feed, run_options=None):
-            if self.remote_key is None:
+            if not self._use_remote():
+                self._ensure_local()
                 return super().run(output_names, input_feed, run_options)
             if run_options is not None:
                 raise ValueError("The inference bridge does not support custom RunOptions.")
             arrays = remote.run(self.remote_key, input_feed)
-            names = output_names or [output.name for output in self.get_outputs()]
+            names = output_names or [output["name"] for output in self._metadata()["outputs"]]
             return [arrays[name].copy() for name in names]
 
     onnxruntime.InferenceSession = RemoteSession

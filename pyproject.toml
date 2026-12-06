@@ -17,6 +17,7 @@ probe = ["onnx>=1.17,<2"]
 [project.scripts]
 fnos-apple-probe = "fnos_apple_accel.probe:main"
 fnos-apple-host = "fnos_apple_accel.host:main"
+fnos-apple-manager = "fnos_apple_accel.manager:main"
 
 [tool.setuptools.packages.find]
 include = ["fnos_apple_accel*"]

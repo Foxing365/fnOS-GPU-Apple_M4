@@ -26,4 +26,10 @@ from fnos_apple_accel.guest import RemoteInference, install_session_bridge
 if "FNOS_APPLE_ENDPOINT" in os.environ:
     token = Path(os.environ["FNOS_APPLE_TOKEN_FILE"]).read_text().strip()
     keys = set(os.environ["FNOS_APPLE_MODEL_KEYS"].split(","))
-    install_session_bridge(sys.modules[__name__], RemoteInference(os.environ["FNOS_APPLE_ENDPOINT"], token), keys)
+    selection_path = os.environ.get("FNOS_APPLE_SELECTION_FILE")
+    install_session_bridge(
+        sys.modules[__name__],
+        RemoteInference(os.environ["FNOS_APPLE_ENDPOINT"], token),
+        keys,
+        Path(selection_path) if selection_path else None,
+    )
