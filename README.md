@@ -102,8 +102,23 @@ python -m unittest discover -s tests -v
 - 飞牛管理请求缺少签名时返回 `5000 / invalid sign`。测试虚拟机请求 Mac 推理接口时，缺少令牌返回 HTTP 403。
 - 应用上述修复后再次完整重启测试虚拟机。原生相册恢复了 Apple M4 选择，随后识别了另一张不同尺寸的公开测试照片。预热后的检测和特征提取分别用时 19.6 ms 和 9.9 ms，Mac 端均返回 HTTP 200。测试覆盖故障恢复后的新任务。
 
+### 恢复未完成的人脸识别
+
+Apple 推理连接异常时，worker 在测试机上记录待恢复状态。Mac 连续两次报告 Apple GPU 和两个人脸模型均已就绪后，转发服务调用测试机配置的补扫程序。待恢复状态保存在 `/root/fnos-apple-lab/recovery`。触发失败时保留状态并重试。若触发过程中又有推理失败，新状态继续保留。照片、张量和人脸特征由原有流程处理。
+
+在测试机上将 `lab/boot/wake-photos.py` 安装为 `/root/fnos-apple-lab/wake-photos.py`，设置为可执行文件。在 `boot.env` 增加 `FNOS_APPLE_RESUME_COMMAND=/root/fnos-apple-lab/wake-photos.py`，并在同一目录保存 `recovery-photos.json`。示例中的目录需要已由该相册用户加入索引，`photo_user` 是飞牛相册内部用户 ID。
+
+```json
+{"hostname":"fnos-lab-example","directory":"/path/to/indexed/Photos","photo_user":1}
+```
+
+该程序向配置的目录写入一张临时空白 PNG。原版相册索引后，程序删除临时文件并等待该账户的原生 `autoRemain` 补扫启动。测试配置只覆盖一个相册账户，依赖相册 0.9.14 的索引和定时行为。它以只读方式查询相册的索引记录。
+
+批量故障测试使用同一张公开人像的 12 个不同版本。前 6 张完成后，在第 7 张检测结果返回前终止 Mac 推理进程。监听中断 183 秒，恢复后约 131 秒开始自动补扫。补扫在重启后的 Mac 推理进程上使用 Apple M4，完成剩余 6 张的检测和特征提取。飞牛索引中 12 张各有一条人脸记录，临时图片已移除。
+
 ## 参考
 
+- [生产部署、HTTPS、自启和回退](deploy/生产部署.md)
 - [ONNX Runtime Core ML 执行后端](https://onnxruntime.ai/docs/execution-providers/CoreML-ExecutionProvider.html)
 - [飞牛 AI 相册](https://help.fnnas.com/articles/v1/photo/photo-ai)
 - [社区对 NVIDIA 相册驱动的适配记录](https://github.com/conversun/fnos-apps/tree/main/apps/nvidia-driver)

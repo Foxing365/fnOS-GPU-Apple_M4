@@ -10,7 +10,7 @@ import signal
 import socket
 from socketserver import ThreadingUnixStreamServer
 import sys
-from threading import Lock
+from threading import Event, Lock, Thread
 
 APPLE_ID = "apple-coreml"
 GPUS = "/v1/setting/gpus"
@@ -37,7 +37,7 @@ class HardwareAdapter:
     def available_device(self):
         try:
             host = self.remote.health()
-        except (OSError, ValueError):
+        except (OSError, HTTPException, ValueError):
             return None
         if not isinstance(host, dict):
             return None
@@ -224,11 +224,24 @@ def main():
     parser.add_argument("--upstream", required=True, type=Path)
     parser.add_argument("--endpoint")
     parser.add_argument("--token-file", type=Path)
+    parser.add_argument("--ca-file", type=Path)
     parser.add_argument("--model-key", action="append")
     parser.add_argument("--selection-file", type=Path)
     parser.add_argument("--verified-unsupported-code", type=int)
     parser.add_argument("--verified-unsupported-message")
+    parser.add_argument("--recovery-directory", type=Path)
+    parser.add_argument("--resume-command", type=Path)
     args = parser.parse_args()
+    if args.recovery_directory or args.resume_command:
+        if not args.endpoint or not args.recovery_directory or not args.resume_command:
+            parser.error("Recovery requires device discovery, a state directory, and a resume command.")
+        if (
+            not args.recovery_directory.is_dir()
+            or not args.resume_command.is_absolute()
+            or not args.resume_command.is_file()
+            or not os.access(args.resume_command, os.X_OK)
+        ):
+            parser.error("Recovery requires an existing state directory and an absolute executable.")
     adapter = None
     if args.endpoint:
         from .guest import RemoteInference
@@ -239,7 +252,9 @@ def main():
             parser.error("A verified device rejection needs both the code and message.")
         if args.verified_unsupported_code in {0, 5000} or args.verified_unsupported_message == "invalid sign":
             parser.error("Success and signature errors cannot be treated as unsupported hardware.")
-        remote = RemoteInference(args.endpoint, args.token_file.read_text().strip())
+        remote = RemoteInference(
+            args.endpoint, args.token_file.read_text().strip(), ca_file=args.ca_file,
+        )
         adapter = HardwareAdapter(
             remote, set(args.model_key), args.selection_file,
             args.verified_unsupported_code, args.verified_unsupported_message,
@@ -248,16 +263,29 @@ def main():
     os.umask(0o077)
     with ManagerSocket(args.listen, args.upstream, adapter) as server:
         inode = args.listen.stat()
+        stopped = Event()
 
         def terminate(_signum, _frame):
             raise KeyboardInterrupt()
 
         previous_handler = signal.signal(signal.SIGTERM, terminate)
         try:
+            if args.recovery_directory:
+                from .recovery import PendingFaces, reschedule_faces
+
+                Thread(
+                    target=reschedule_faces,
+                    args=(
+                        PendingFaces(args.recovery_directory), args.selection_file,
+                        adapter.available_device, args.resume_command, stopped,
+                    ),
+                    daemon=True,
+                ).start()
             server.serve_forever()
         except KeyboardInterrupt:
             pass
         finally:
+            stopped.set()
             signal.signal(signal.SIGTERM, previous_handler)
             try:
                 current = args.listen.stat()

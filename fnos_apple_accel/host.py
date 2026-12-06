@@ -8,6 +8,7 @@ from pathlib import Path
 import platform
 import shutil
 import signal
+import ssl
 import stat
 import subprocess
 import sys
@@ -22,16 +23,26 @@ from .wire import CONTENT_TYPE, MAX_BYTES, decode, encode
 
 
 class InferenceServer(HTTPServer):
-    def __init__(self, bind, token, peer, models, compute_units):
+    def __init__(self, bind, token, peer, models, compute_units, tls=None):
         self.token = f"Bearer {token}".encode()
         self.peer = peer
         self.models = models
         self.compute_units = compute_units
         self.device_name = apple_device_name()
+        self.tls = tls
         super().__init__(bind, InferenceHandler)
 
     def get_request(self):
         connection, address = super().get_request()
+        if self.tls is not None:
+            try:
+                if not self.verify_request(connection, address):
+                    raise ConnectionAbortedError("Unexpected inference peer.")
+                connection.settimeout(3)
+                connection = self.tls.wrap_socket(connection, server_side=True)
+            except OSError:
+                connection.close()
+                raise
         connection.settimeout(15)
         return connection, address
 
@@ -155,6 +166,8 @@ def main():
     parser.add_argument("--compute-units", choices=COMPUTE_UNITS, default="CPUAndGPU")
     parser.add_argument("--compute-plan", action="store_true")
     parser.add_argument("--scratch-directory", type=Path)
+    parser.add_argument("--tls-cert", type=Path)
+    parser.add_argument("--tls-key", type=Path)
     args = parser.parse_args()
     if not args.bind.is_loopback and (
         not args.bind.is_private or args.bind.is_unspecified or not args.peer.is_private
@@ -164,13 +177,22 @@ def main():
     token = args.token_file.read_text().strip()
     if len(token) < 32 or not token.isascii() or not token.isalnum():
         parser.error("The token must have at least 32 ASCII letters or digits.")
+    if bool(args.tls_cert) != bool(args.tls_key):
+        parser.error("TLS requires both a server certificate and a private key.")
+    tls = None
+    if args.tls_cert:
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.minimum_version = ssl.TLSVersion.TLSv1_2
+        tls.load_cert_chain(args.tls_cert, args.tls_key)
     if args.compute_plan:
         ort.set_default_logger_severity(1)
 
     models = {}
     previous_handler = signal.signal(signal.SIGTERM, terminate)
     try:
-        with InferenceServer((str(args.bind), args.port), token, str(args.peer), models, args.compute_units) as server:
+        with InferenceServer(
+            (str(args.bind), args.port), token, str(args.peer), models, args.compute_units, tls,
+        ) as server:
             scratch = (
                 prepare_scratch(args.scratch_directory, args.bind, server.server_port)
                 if args.scratch_directory is not None
@@ -186,7 +208,8 @@ def main():
                         specialize_input(origin, tuple(map(int, shape.split(","))), path)
                     models[key] = create_session(path, args.compute_units, compute_plan=args.compute_plan)
                     print(f"Loaded {origin.name} ({key[:12]})", file=sys.stderr, flush=True)
-                print(f"Listening on {args.bind}:{server.server_port}", file=sys.stderr, flush=True)
+                scheme = "https" if tls else "http"
+                print(f"Listening on {scheme}://{args.bind}:{server.server_port}", file=sys.stderr, flush=True)
                 server.serve_forever()
     except KeyboardInterrupt:
         pass

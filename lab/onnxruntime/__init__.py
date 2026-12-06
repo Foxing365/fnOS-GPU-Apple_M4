@@ -27,9 +27,19 @@ if "FNOS_APPLE_ENDPOINT" in os.environ:
     token = Path(os.environ["FNOS_APPLE_TOKEN_FILE"]).read_text().strip()
     keys = set(os.environ["FNOS_APPLE_MODEL_KEYS"].split(","))
     selection_path = os.environ.get("FNOS_APPLE_SELECTION_FILE")
+    recovery_directory = os.environ.get("FNOS_APPLE_RECOVERY_DIRECTORY")
+    ca_file = os.environ.get("FNOS_APPLE_CA_FILE")
+    on_unavailable = None
+    if recovery_directory:
+        from fnos_apple_accel.recovery import PendingFaces
+
+        on_unavailable = PendingFaces(Path(recovery_directory)).mark
     install_session_bridge(
         sys.modules[__name__],
-        RemoteInference(os.environ["FNOS_APPLE_ENDPOINT"], token),
+        RemoteInference(
+            os.environ["FNOS_APPLE_ENDPOINT"], token, on_unavailable,
+            ca_file=Path(ca_file) if ca_file else None,
+        ),
         keys,
         Path(selection_path) if selection_path else None,
     )

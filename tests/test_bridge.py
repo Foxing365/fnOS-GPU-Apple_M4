@@ -2,11 +2,14 @@ from hashlib import sha256
 from ipaddress import IPv4Address
 import json
 from pathlib import Path
+import shutil
+import ssl
+import subprocess
 from tempfile import TemporaryDirectory
 from threading import Thread
 from types import SimpleNamespace
-from unittest import TestCase
-from urllib.error import HTTPError
+from unittest import TestCase, skipUnless
+from urllib.error import HTTPError, URLError
 
 import numpy as np
 
@@ -42,6 +45,39 @@ class TestWire(TestCase):
             self.assertFalse(stale.exists())
             self.assertTrue(other.is_dir())
             self.assertTrue(symlink.is_symlink())
+
+
+class TestTLS(TestCase):
+    @skipUnless(shutil.which("openssl"), "openssl creates the test certificate")
+    def test_pinned_tls_and_inference_authentication(self):
+        with TemporaryDirectory() as directory:
+            cert = Path(directory) / "test.crt"
+            key = Path(directory) / "test.key"
+            subprocess.run(
+                ["openssl", "req", "-new", "-newkey", "rsa:2048", "-x509", "-nodes", "-days", "1",
+                 "-subj", "/CN=Test inference", "-addext", "subjectAltName=IP:127.0.0.1",
+                 "-keyout", str(key), "-out", str(cert)],
+                check=True, capture_output=True,
+            )
+            tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            tls.load_cert_chain(cert, key)
+            with InferenceServer(("127.0.0.1", 0), "test-token", "127.0.0.1", {}, "CPUAndGPU", tls) as server:
+                thread = Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    endpoint = f"https://127.0.0.1:{server.server_port}"
+                    with self.assertRaises(URLError):
+                        RemoteInference(endpoint, "test-token").health()
+                    with self.assertRaises(HTTPError) as bad_token:
+                        RemoteInference(endpoint, "incorrect", ca_file=cert).health()
+                    self.assertEqual(bad_token.exception.code, 403)
+                    remote = RemoteInference(endpoint, "test-token", ca_file=cert)
+                    self.assertEqual(remote.health()["compute_units"], "CPUAndGPU")
+                    with self.assertRaises(ValueError):
+                        RemoteInference(endpoint.replace("https:", "http:"), "test-token", ca_file=cert)
+                finally:
+                    server.shutdown()
+                    thread.join(2)
 
 
 class TestBridge(TestCase):

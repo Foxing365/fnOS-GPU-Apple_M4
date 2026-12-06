@@ -1,8 +1,8 @@
 #!/bin/sh
 set -eu
 
-base=/root/fnos-apple-lab
-runtime=/run/fnos-apple-lab
+base=${FNOS_APPLE_BASE:-/root/fnos-apple-lab}
+runtime=${FNOS_APPLE_RUNTIME:-/run/fnos-apple-lab}
 socket=/run/ai_manager_internal.sock
 upstream=$runtime/stock.sock
 staged=$runtime/relay.sock
@@ -11,6 +11,11 @@ launcher=$base/worker/bridge-launch.sh
 
 . "$base/boot.env"
 test "$(hostname)" = "$LAB_HOSTNAME"
+
+verify_socket() {
+    curl --silent --fail --max-time 1 --unix-socket "$1" http://localhost/v1/setting/gpus |
+        /usr/bin/python3 -c 'import json, sys; payload = sys.stdin.read(); data = json.loads(payload) if payload else {}; sys.exit(data.get("code") != 5000 or data.get("msg") != "invalid sign")'
+}
 
 case "${1:-}" in
     prepare-worker)
@@ -33,10 +38,13 @@ case "${1:-}" in
         ;;
     adopt-socket)
         for attempt in $(seq 1 24); do
-            test ! -S "$socket" || break
+            if test -S "$socket" && verify_socket "$socket"; then
+                break
+            fi
             sleep 0.5
         done
         test -S "$socket"
+        verify_socket "$socket"
         test ! -e "$upstream"
         getfacl -c -- "$socket" >"$runtime/socket.acl"
         ln -T -- "$socket" "$upstream"
@@ -44,13 +52,21 @@ case "${1:-}" in
     relay)
         detector=${FNOS_APPLE_MODEL_KEYS%%,*}
         recognizer=${FNOS_APPLE_MODEL_KEYS#*,}
+        set --
+        if [ -n "${FNOS_APPLE_RESUME_COMMAND:-}" ]; then
+            install -d -m 700 "$base/recovery"
+            set -- --recovery-directory "$base/recovery" --resume-command "$FNOS_APPLE_RESUME_COMMAND"
+        fi
+        if [ -n "${FNOS_APPLE_CA_FILE:-}" ]; then
+            set -- "$@" --ca-file "$FNOS_APPLE_CA_FILE"
+        fi
         exec /usr/bin/python3 -m fnos_apple_accel.manager \
             --listen "$staged" --upstream "$upstream" \
             --endpoint "$FNOS_APPLE_ENDPOINT" --token-file "$base/token" \
             --model-key "$detector" --model-key "$recognizer" \
             --selection-file "$base/selected" \
             --verified-unsupported-code "$FNOS_APPLE_REJECTION_CODE" \
-            --verified-unsupported-message "$FNOS_APPLE_REJECTION_MESSAGE"
+            --verified-unsupported-message "$FNOS_APPLE_REJECTION_MESSAGE" "$@"
         ;;
     ready)
         for attempt in $(seq 1 24); do
@@ -59,9 +75,7 @@ case "${1:-}" in
         done
         test -S "$staged"
         setfacl --set-file="$runtime/socket.acl" "$staged"
-        curl --silent --show-error --fail --max-time 3 --unix-socket "$staged" \
-            http://localhost/v1/setting/gpus |
-            /usr/bin/python3 -c 'import json, sys; data = json.load(sys.stdin); sys.exit(data.get("code") != 5000 or data.get("msg") != "invalid sign")'
+        verify_socket "$staged"
         stat -c '%d:%i' -- "$staged" >"$runtime/relay.inode"
         test "$socket" -ef "$upstream"
         mv -Tf -- "$staged" "$socket"

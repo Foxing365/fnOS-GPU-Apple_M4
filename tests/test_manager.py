@@ -1,5 +1,6 @@
 from hashlib import sha256
 from hmac import compare_digest, digest
+from http.client import IncompleteRead
 from http.server import BaseHTTPRequestHandler
 import json
 from pathlib import Path
@@ -7,6 +8,7 @@ from socketserver import UnixStreamServer
 from tempfile import TemporaryDirectory
 from threading import Thread
 from unittest import TestCase
+from unittest.mock import patch
 
 import numpy as np
 
@@ -112,6 +114,10 @@ class TestManagerAdapter(TestCase):
         self.adapter.unsupported_message = "Different error"
         self.assertEqual(self.request("POST", SET_GPU, {"gpuId": APPLE_ID})["code"], UNSUPPORTED)
         self.assertFalse(self.state.exists())
+
+    def test_host_disconnect_during_health_keeps_device_unavailable(self):
+        with patch.object(self.remote, "health", side_effect=IncompleteRead(b"{")):
+            self.assertEqual(self.request("GET", GPUS)["data"]["list"], [])
 
     def test_mutation_body_keeps_its_signature_when_forwarded_from_chunks(self):
         raw = b'{"gpuId":"apple-coreml"}'

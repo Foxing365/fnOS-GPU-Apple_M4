@@ -1,13 +1,16 @@
 import argparse
 from hashlib import file_digest, sha256
+from http.client import IncompleteRead
 import json
 from os import PathLike
 from pathlib import Path
+import ssl
+import sys
 from threading import Lock
 from types import SimpleNamespace
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
 
 from .wire import CONTENT_TYPE, MAX_BYTES, decode, encode
 
@@ -18,7 +21,7 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 class RemoteInference:
-    def __init__(self, endpoint: str, token: str):
+    def __init__(self, endpoint: str, token: str, on_unavailable=None, *, ca_file: Path | None = None):
         parsed = urlsplit(endpoint)
         if (
             parsed.scheme not in {"http", "https"}
@@ -30,31 +33,55 @@ class RemoteInference:
             or parsed.fragment
         ):
             raise ValueError("Expected the URL of an inference host without a path or credentials.")
+        if ca_file is not None and parsed.scheme != "https":
+            raise ValueError("A configured inference CA requires an HTTPS endpoint.")
         self.endpoint = endpoint.rstrip("/")
         self.authorization = f"Bearer {token}"
-        self.opener = build_opener(ProxyHandler({}), NoRedirect())
+        handlers = [ProxyHandler({}), NoRedirect()]
+        if parsed.scheme == "https":
+            tls = ssl.create_default_context(cafile=ca_file)
+            tls.minimum_version = ssl.TLSVersion.TLSv1_2
+            handlers.append(HTTPSHandler(context=tls))
+        self.opener = build_opener(*handlers)
+        self.on_unavailable = on_unavailable
 
-    def request(self, path, body=None, content_type=None, *, timeout=15):
+    def request(self, path, body=None, content_type=None, *, timeout=15, inference=False):
         headers = {"Authorization": self.authorization}
         if body is not None:
             headers["Content-Type"] = CONTENT_TYPE
         request = Request(self.endpoint + path, data=body, headers=headers)
-        with self.opener.open(request, timeout=timeout) as response:
-            if response.headers.get("Content-Type") != content_type:
-                raise ValueError("Unexpected inference response content type.")
-            payload = response.read(MAX_BYTES + 1)
+        try:
+            with self.opener.open(request, timeout=timeout) as response:
+                if response.headers.get("Content-Type") != content_type:
+                    raise ValueError("Unexpected inference response content type.")
+                payload = response.read(MAX_BYTES + 1)
+        except HTTPError as error:
+            if inference and error.code in {502, 503, 504}:
+                self._record_outage()
+            raise
+        except (URLError, ConnectionError, TimeoutError, IncompleteRead):
+            if inference:
+                self._record_outage()
+            raise
         if len(payload) > MAX_BYTES:
             raise ValueError("Inference response exceeds maximum size.")
         return payload
+
+    def _record_outage(self):
+        if self.on_unavailable is not None:
+            try:
+                self.on_unavailable()
+            except OSError as error:
+                print(f"Could not record inference outage ({type(error).__name__})", file=sys.stderr)
 
     def health(self):
         return json.loads(self.request("/v1/health", content_type="application/json", timeout=2))
 
     def model(self, model_key):
-        return json.loads(self.request("/v1/model/" + model_key, content_type="application/json"))
+        return json.loads(self.request("/v1/model/" + model_key, content_type="application/json", inference=True))
 
     def run(self, model_key, feed):
-        payload = self.request("/v1/infer/" + model_key, encode(feed), CONTENT_TYPE)
+        payload = self.request("/v1/infer/" + model_key, encode(feed), CONTENT_TYPE, inference=True)
         return decode(payload)
 
 
@@ -139,13 +166,14 @@ def main():
     parser = argparse.ArgumentParser(description="Probe the Mac inference host using a synthetic tensor.")
     parser.add_argument("--endpoint", required=True)
     parser.add_argument("--token-file", required=True, type=Path)
+    parser.add_argument("--ca-file", type=Path)
     parser.add_argument("--model-key")
     parser.add_argument("--shape", type=lambda value: tuple(map(int, value.split(","))))
     parser.add_argument("--input-name", default="input.1")
     args = parser.parse_args()
     if bool(args.model_key) != bool(args.shape):
         parser.error("--model-key and --shape must be given together.")
-    remote = RemoteInference(args.endpoint, args.token_file.read_text().strip())
+    remote = RemoteInference(args.endpoint, args.token_file.read_text().strip(), ca_file=args.ca_file)
     print(json.dumps(remote.health()))
     if args.model_key:
         import numpy as np

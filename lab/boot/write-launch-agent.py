@@ -1,4 +1,4 @@
-"""Write the Apple inference LaunchAgent for a private test environment."""
+"""Write the Apple inference LaunchAgent for a private network."""
 
 import argparse
 from pathlib import Path
@@ -14,16 +14,25 @@ def main():
     parser.add_argument("--bind", required=True)
     parser.add_argument("--peer", required=True)
     parser.add_argument("--port", default=17329, type=int)
+    parser.add_argument("--label", default=LABEL, choices=(LABEL, "local.fnos-photo-apple-accel"))
+    parser.add_argument("--tls", action="store_true")
     args = parser.parse_args()
     state = args.state_directory.resolve()
     for filename in ("det.onnx", "rec.onnx", "token"):
         if not (state / filename).is_file():
             parser.error(f"Missing {state / filename}")
+    tls = []
+    if args.tls:
+        for option, filename in (("--tls-cert", "host.crt"), ("--tls-key", "host.key")):
+            certificate_file = state / "tls" / filename
+            if not certificate_file.is_file():
+                parser.error(f"Missing {certificate_file}")
+            tls.extend((option, str(certificate_file)))
     services = Path.home() / "Library" / "LaunchAgents"
     services.mkdir(exist_ok=True)
-    plist = services / f"{LABEL}.plist"
+    plist = services / f"{args.label}.plist"
     settings = {
-        "Label": LABEL,
+        "Label": args.label,
         "ProgramArguments": [
             sys.executable, "-m", "fnos_apple_accel.host",
             "--bind", args.bind, "--peer", args.peer, "--port", str(args.port),
@@ -31,6 +40,7 @@ def main():
             "--scratch-directory", str(state / "scratch"),
             "--model", str(state / "det.onnx"), "1,3,640,640",
             "--model", str(state / "rec.onnx"), "1,3,112,112",
+            *tls,
         ],
         "WorkingDirectory": str(state),
         "StandardOutPath": str(state / "inference.log"),

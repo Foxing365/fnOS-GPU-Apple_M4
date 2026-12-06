@@ -1,0 +1,24 @@
+[Unit]
+Description=Apple M-series inference adapter for fnOS Photos
+BindsTo=ai_manager.service
+PartOf=ai_manager.service
+After=ai_manager.service
+Before=trim_app_center.service
+
+[Service]
+Type=exec
+Environment=FNOS_APPLE_BASE=/root/fnos-apple-accel
+Environment=FNOS_APPLE_RUNTIME=/run/fnos-apple-accel
+WorkingDirectory=/root/fnos-apple-accel
+RuntimeDirectory=fnos-apple-accel
+RuntimeDirectoryMode=0700
+UMask=0077
+ExecCondition=/bin/sh /root/fnos-apple-accel/boot-helper.sh condition
+ExecStartPre=/bin/sh /root/fnos-apple-accel/boot-helper.sh adopt-socket
+ExecStart=/bin/sh /root/fnos-apple-accel/boot-helper.sh relay
+ExecStartPost=/bin/sh /root/fnos-apple-accel/boot-helper.sh ready
+ExecStopPost=/bin/sh /root/fnos-apple-accel/boot-helper.sh restore-socket
+TimeoutStartSec=40s
+TimeoutStopSec=8s
+Restart=on-failure
+RestartSec=3s
