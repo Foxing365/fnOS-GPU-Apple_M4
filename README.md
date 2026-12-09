@@ -1,8 +1,21 @@
 # fnOS Photos Apple Acceleration
 
-在飞牛相册原有的 AI 设置中选择 Apple Silicon 加速设备，让飞牛自己的模型和人物索引流程调用 Mac。实验版已在独立虚拟机上的 fnOS 1.2.1011 和相册 0.9.14 通过原生界面验证。测试范围为人脸检测和特征提取。视频转码和智能分类使用各自的处理链路。
+在飞牛相册的 AI 设置中选择 Apple M4，可以把人脸检测、人脸特征提取和智能识别的图像特征提取交给 Mac。飞牛继续负责照片解码、缩略图、索引和人物聚合。视频转码使用飞牛自己的链路。
 
-## M4 实测
+## 正式部署
+
+Mac 上有两个由系统 `launchd` 常驻的 HTTPS 服务。收到推理请求时才启动 Swift / Core ML 模型进程。默认空闲 180 秒后，各模型独立退出，轻量的 HTTPS 服务继续接受请求。
+
+| 服务 | 默认端口 | Mac 执行的工作 | 空闲实测¹ |
+| --- | ---: | --- | ---: |
+| 人脸识别 | 17329 | 人脸检测（9 组输出）、人脸特征（512 维） | 19.8 MiB |
+| 智能识别 | 17330 | 图像特征（768 维） | 15.5 MiB |
+
+¹ 一台 M4 Mac mini 的进程物理内存足迹。飞牛经 HTTPS 提交三种合成张量、三个模型进程退出后采样。识别过程中会额外占用内存，空闲后的第一笔请求需要重新加载对应模型。
+
+按部署指南构建本机模型、配置证书、安装两项系统服务并验证三条推理路径。原有的人脸部署也可以分步升级。[生产部署与回退](deploy/生产部署.md)
+
+## 早期 ONNX Runtime 基准
 
 使用飞牛相册 ARM 人脸标准模型 1.0.1，Mac 运行 macOS 26.7.3 和 ONNX Runtime 1.32.0。输入为随机生成的张量。Core ML 设为 `CPUAndGPU`，计算计划记录了 `MLGPUComputeDevice Apple M4`，ONNX Runtime 的运行记录也确认执行了 Core ML 节点。
 
@@ -32,7 +45,7 @@ fnos-apple-probe /path/to/rec.onnx --shape 1,3,112,112 --static --compute-plan
 
 在 Core ML 计算计划日志中查看 `Device Usage`，在 JSON 结果中查看 `provider_kernel_events`。会话列出 Core ML 只代表后端已加载，实际执行由事件计数确认，设备由计算计划确认。
 
-## 独立测试推理桥接
+## 独立实验用 Python 推理服务
 
 服务只加载命令行允许的模型，以原版文件的 SHA-256 标识模型。发送预处理后的张量，接收模型输出，照片读取、阈值判断和人物聚合由调用方处理。项目仅授权自身代码。模型、飞牛程序和照片均由使用者自行提供。
 
@@ -82,9 +95,9 @@ python -m unittest discover -s tests -v
 
 本次测试保留了原 socket 的访问权限，通过临时 bind mount 为测试机的 `face_det.bin` 加入 ONNX 适配层。适配层和 worker 共用 `--selection-file` 与 `FNOS_APPLE_SELECTION_FILE` 指定的状态文件。设置页显示「Apple M4」「调用成功」，刷新后保持选中。扫描一张 NASA 公开测试照片时，原版 `ai_manager` 启动人脸 worker，Mac 在预热后收到该照片的检测和特征提取请求，两者都成功返回。Mac 端的检测与特征提取耗时分别为 14.8 ms 和 9.5 ms，计时不含传输与人物聚合。Core ML 计算计划显示两者都包含 Apple M4 GPU 执行的算子。 [测试照片来源](https://scikit-image.org/docs/stable/api/skimage.data#skimage.data.astronaut)
 
-10 项自动化测试覆盖张量输入限制、模型允许列表、鉴权错误原样返回、分块传输后的签名验证、设备选择与断连，以及推理临时目录的清理范围。
+实验测试覆盖张量输入限制、模型允许列表、鉴权错误原样返回、分块传输后的签名验证、设备选择与断连，以及推理临时目录的清理范围。
 
-## 测试环境开机恢复
+## 旧实验环境的登录自启与恢复
 
 `lab/boot/` 包含 Mac 和测试虚拟机使用的启动配置。
 

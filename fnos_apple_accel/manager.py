@@ -19,6 +19,8 @@ SET_GPU = "/v1/setting/set-gpu"
 VALIDATE_GPU = "/v1/setting/validate-gpu"
 GPU_ROUTES = {GPUS, DETAIL, SET_GPU, VALIDATE_GPU}
 MAX_BODY = 1024 * 1024
+CONNECT_TIMEOUT = 8
+AI_RESPONSE_TIMEOUT = 300
 HOP_HEADERS = {
     "connection", "content-length", "keep-alive", "proxy-authenticate",
     "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade",
@@ -93,13 +95,14 @@ class HardwareAdapter:
 
 class UnixHTTPConnection(HTTPConnection):
     def __init__(self, path):
-        super().__init__("localhost", timeout=8)
+        super().__init__("localhost", timeout=CONNECT_TIMEOUT)
         self.path = str(path)
 
     def connect(self):
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.settimeout(self.timeout)
         self.sock.connect(self.path)
+        self.sock.settimeout(AI_RESPONSE_TIMEOUT)
 
 
 class ManagerSocket(ThreadingUnixStreamServer):
@@ -140,6 +143,9 @@ class ManagerHandler(BaseHTTPRequestHandler):
             upstream.request(self.command, self.path, body=body, headers=headers)
             response = upstream.getresponse()
             payload = response.read(MAX_BODY + 1)
+        except TimeoutError:
+            self.send_error(504, "Upstream ai_manager timed out")
+            return
         except (OSError, HTTPException):
             self.send_error(502, "Upstream ai_manager unavailable")
             return

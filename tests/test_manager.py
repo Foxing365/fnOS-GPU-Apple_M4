@@ -28,6 +28,15 @@ def signature(method, path, payload):
     return digest(SIGNING_KEY, method.encode() + b" " + path.encode() + b" " + payload, "sha256").hex()
 
 
+class TestRelayTimeout(TestCase):
+    def test_connection_and_ai_response_have_separate_timeouts(self):
+        with patch("fnos_apple_accel.manager.socket.socket") as make_socket:
+            conn = UnixHTTPConnection("/fixture.sock")
+            conn.connect()
+            timeouts = [c.args[0] for c in make_socket.return_value.settimeout.call_args_list]
+            self.assertEqual(timeouts, [8, 300])
+
+
 class SignedManagerFixture(BaseHTTPRequestHandler):
     def reply(self):
         payload = self.rfile.read(int(self.headers.get("Content-Length", "0")))

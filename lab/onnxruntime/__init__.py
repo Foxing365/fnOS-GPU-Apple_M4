@@ -34,12 +34,19 @@ if "FNOS_APPLE_ENDPOINT" in os.environ:
         from fnos_apple_accel.recovery import PendingFaces
 
         on_unavailable = PendingFaces(Path(recovery_directory)).mark
+    smart = os.environ.get("FNOS_APPLE_SMART_WORKER") == "1"
+    transport = RemoteInference
+    if smart:
+        from smart_bridge import SmartRemoteInference, install_smart_fallback
+        transport = SmartRemoteInference
     install_session_bridge(
         sys.modules[__name__],
-        RemoteInference(
+        transport(
             os.environ["FNOS_APPLE_ENDPOINT"], token, on_unavailable,
             ca_file=Path(ca_file) if ca_file else None,
         ),
         keys,
         Path(selection_path) if selection_path else None,
     )
+    if smart:
+        install_smart_fallback(sys.modules[__name__])

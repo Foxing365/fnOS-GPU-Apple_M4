@@ -38,7 +38,7 @@ rollback() {
     fi
     rm -f -- "$unit" "$dropin"
     systemctl daemon-reload
-    if ! mountpoint -q "$worker"; then
+    if ! mountpoint -q "$worker" && ! mountpoint -q /usr/trim/lib/ai_manager/com.trim.img2vec/cp311/img2vec.bin; then
         rm -rf -- "$base"
     fi
 }
@@ -60,4 +60,7 @@ systemctl daemon-reload
 systemctl start fnos-apple-accel.service
 test "$worker" -ef "$base/worker/bridge-launch.sh"
 systemctl is-active fnos-apple-accel.service
+if test -f "$stage/smart.env"; then
+    /bin/sh "$project/deploy/install-smart-guest.sh" "$stage/smart.env"
+fi
 trap - EXIT

@@ -8,3 +8,19 @@ __pycache__/
 *.log
 dist/
 build/
+
+# Local runtime, credentials, generated Core ML tools and private inputs
+.DS_Store
+token
+tls/
+*.key
+*.pem
+*.crt
+*.p12
+boot.env
+smart.env
+recovery-photos.json
+face-coreml
+smart-coreml
+weight.bin
+model-cache/

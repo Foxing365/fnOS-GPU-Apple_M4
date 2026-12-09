@@ -1,0 +1,122 @@
+{
+  "5838f7fe053675b1c7a08b633df49e7af5495cee0493c7dcf6697200b85b5b91": {
+    "providers": [
+      "CoreMLExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "inputs": [
+      {
+        "name": "input.1",
+        "shape": [
+          1,
+          3,
+          640,
+          640
+        ],
+        "type": "tensor(float)"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "448",
+        "shape": [
+          12800,
+          1
+        ],
+        "type": "tensor(float)"
+      },
+      {
+        "name": "471",
+        "shape": [
+          3200,
+          1
+        ],
+        "type": "tensor(float)"
+      },
+      {
+        "name": "494",
+        "shape": [
+          800,
+          1
+        ],
+        "type": "tensor(float)"
+      },
+      {
+        "name": "451",
+        "shape": [
+          12800,
+          4
+        ],
+        "type": "tensor(float)"
+      },
+      {
+        "name": "474",
+        "shape": [
+          3200,
+          4
+        ],
+        "type": "tensor(float)"
+      },
+      {
+        "name": "497",
+        "shape": [
+          800,
+          4
+        ],
+        "type": "tensor(float)"
+      },
+      {
+        "name": "454",
+        "shape": [
+          12800,
+          10
+        ],
+        "type": "tensor(float)"
+      },
+      {
+        "name": "477",
+        "shape": [
+          3200,
+          10
+        ],
+        "type": "tensor(float)"
+      },
+      {
+        "name": "500",
+        "shape": [
+          800,
+          10
+        ],
+        "type": "tensor(float)"
+      }
+    ]
+  },
+  "4c06341c33c2ca1f86781dab0e829f88ad5b64be9fba56e56bc9ebdefc619e43": {
+    "providers": [
+      "CoreMLExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "inputs": [
+      {
+        "name": "input.1",
+        "shape": [
+          1,
+          3,
+          112,
+          112
+        ],
+        "type": "tensor(float)"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "683",
+        "shape": [
+          1,
+          512
+        ],
+        "type": "tensor(float)"
+      }
+    ]
+  }
+}

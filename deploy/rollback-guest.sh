@@ -8,6 +8,9 @@ dropin=/etc/systemd/system/ai_manager.service.d/fnos-apple-accel.conf
 test "$(hostname)" = "$LAB_HOSTNAME"
 export FNOS_APPLE_BASE="$base" FNOS_APPLE_RUNTIME=/run/fnos-apple-accel
 
+if test -x "$base/smart/rollback.sh"; then
+    "$base/smart/rollback.sh"
+fi
 rm -f -- "$base/selected"
 systemctl stop fnos-apple-accel.service
 test -S /run/ai_manager_internal.sock
